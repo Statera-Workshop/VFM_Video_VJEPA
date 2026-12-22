@@ -1,0 +1,2 @@
+Downloading: "https://dl.fbaipublicfiles.com/jepa/vitl16/vitl16.pth.tar" to ~/.cache/torch/hub/checkpoints/vitl16.pth.tar
+RESULT w3_vjepa1: clip_recall1=0.17499999701976776 status=ok 

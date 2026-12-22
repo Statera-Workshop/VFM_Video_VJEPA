@@ -1,0 +1,32 @@
+{
+  "model": "w3_vjepa1",
+  "group": "VFM",
+  "stage": "S-infer",
+  "metric": "clip_recall1",
+  "value": 0.17499999701976776,
+  "baseline": null,
+  "criteria": {
+    "metric_min": 0.1
+  },
+  "status": "ok",
+  "reason": "",
+  "start": "2026-12-22 09:57:37",
+  "extra": {
+    "seed": 777,
+    "checkpoint": "https://dl.fbaipublicfiles.com/jepa/vitl16/vitl16.pth.tar",
+    "unexpected_keys": 0,
+    "item": "V_JEPA",
+    "feat_dim": 1024,
+    "pixel_recall1": 0.02,
+    "clips": 200,
+    "clip_frames": "16 query + 16 gallery at 224 px (Moving-FL36, both objects passive)",
+    "params_m": 305.5,
+    "peak_vram_gb": 0.73,
+    "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU"
+  },
+  "first10_loss": null,
+  "last10_loss": null,
+  "steps": 0,
+  "gpu_h": 0.221,
+  "end": "2026-12-22 10:10:52"
+}
