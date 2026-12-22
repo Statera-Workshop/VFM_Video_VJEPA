@@ -230,17 +230,21 @@ def m_multitask(a, job, dev):
         step += 1
     net.eval()
     gen = torch.Generator(device=dev).manual_seed(P.SEED)
-    skills = {}
+    skills, skills1 = {}, {}
     with torch.no_grad():
         for k, d in enumerate(data):
             ad = d["ad"]
             c = torch.cat([d["Xte"], temb(torch.full((len(d["Xte"]),), k, device=dev))], 1)
-            pr = batched(lambda cc: net.sample(cc, 10, gen), c)[..., :ad]
             yt = d["Yte"][..., :ad]
             base = F.mse_loss(d["Ytr"][..., :ad].mean(0, keepdim=True).expand_as(yt), yt).item()
-            skills[d["name"]] = round(1 - F.mse_loss(pr.clamp(-1.5, 1.5), yt).item() / base, 4)
+            samp = [batched(lambda cc: net.sample(cc, 10, gen), c)[..., :ad].clamp(-1.5, 1.5) for _ in range(a.samples)]
+            # v2: a single stochastic sample has about twice the conditional variance as error, so on noisy
+            # demonstrations (xarm_lift_medium) it scores below the mean chunk even when the policy is right;
+            # the point prediction is the mean of `samples` draws (v1 = 1 sample, kept as skill_1sample)
+            skills[d["name"]] = round(1 - F.mse_loss(torch.stack(samp).mean(0), yt).item() / base, 4)
+            skills1[d["name"]] = round(1 - F.mse_loss(samp[0], yt).item() / base, 4)
     torch.save({"net": net.state_dict(), "task_emb": temb.state_dict()}, job.dir / "model.pth")
-    job.extra(item="MultiTaskPolicy", steps=step, per_task_skill=skills, tasks=[d["name"] for d in data],
+    job.extra(item="MultiTaskPolicy", steps=step, per_task_skill=skills, skill_1sample=skills1, eval_samples=a.samples, tasks=[d["name"] for d in data],
               chunks={d["name"]: [d["train_chunks"], d["test_chunks"]] for d in data}, data_notes=" | ".join(errs))
     job.finish(min(skills.values()))
 
@@ -501,12 +505,25 @@ def m_fleet(a, job, dev):
     stream_idx = np.array_split(np.arange(half, len(Xtr)), len(DOMAINS))
     streams = {d: (tt(corrupt(Xtr[ix], d, rng)), ytr_t[ix]) for d, ix in zip(DOMAINS, stream_idx)}
     fleet = copy.deepcopy(base)
+    robot_bn = {}
+    bn_names = {n for n, m in fleet.named_modules() if isinstance(m, nn.BatchNorm2d)}
+
+    def is_bn(model, key):
+        return key.rsplit(".", 1)[0] in bn_names
+
+    def with_bn(d):
+        m = copy.deepcopy(fleet)
+        if d in robot_bn:
+            sd = m.state_dict()
+            sd.update(robot_bn[d])
+            m.load_state_dict(sd)
+        return m
     log = [0, 0]
     local_only = {}
     for rnd in range(a.rounds):
         states = []
         for d in DOMAINS:
-            m = copy.deepcopy(fleet)
+            m = with_bn(d) if a.fedbn else copy.deepcopy(fleet)
             X, y = streams[d]
             part = slice(rnd * len(X) // a.rounds, (rnd + 1) * len(X) // a.rounds)   # new data every round
             log[1] = rnd
@@ -515,15 +532,21 @@ def m_fleet(a, job, dev):
                 local_only[d] = {e: round(acc(m, test_dom[e]), 4) for e in DOMAINS}
             states.append(m.state_dict())
         avg = {k: (sum(s[k].float() for s in states) / len(states)).to(states[0][k].dtype) for k in states[0]}
+        if a.fedbn:
+            # v2 FedBN (Li et al. 2021): BatchNorm weights / statistics stay on each robot; the rest is averaged
+            bn_keys = [k for k in avg if is_bn(fleet, k)]
+            for d, st in zip(DOMAINS, states):
+                robot_bn[d] = {k: st[k].clone() for k in bn_keys}
         fleet.load_state_dict(avg)
-        print(f"round {rnd}: " + " ".join(f"{d} {acc(fleet, test_dom[d]):.3f}" for d in DOMAINS), flush=True)
-    acc_fleet = {d: round(acc(fleet, test_dom[d]), 4) for d in DOMAINS}
+        print(f"round {rnd}: " + " ".join(f"{d} {acc(with_bn(d), test_dom[d]):.3f}" for d in DOMAINS), flush=True)
+    acc_fleet = {d: round(acc(with_bn(d), test_dom[d]), 4) for d in DOMAINS}
+    acc_fleet_shared_bn = {d: round(acc(fleet, test_dom[d]), 4) for d in DOMAINS}
     mean_fleet = float(np.mean(list(acc_fleet.values())))
     mean_base = float(np.mean(list(acc_base.values())))
     torch.save(fleet.state_dict(), job.dir / "model.pth")
     job.extra(item="Fleet_Continual_Learning", robots=len(DOMAINS), rounds=a.rounds, local_steps=a.local_steps,
               acc_base={k: round(v, 4) for k, v in acc_base.items()}, acc_base_mean=round(mean_base, 4),
-              acc_fleet=acc_fleet, acc_clean_base=round(acc_base_clean, 4), acc_clean_fleet=round(acc(fleet, test_clean), 4),
+              acc_fleet=acc_fleet, acc_fleet_shared_bn=acc_fleet_shared_bn, fedbn=bool(a.fedbn), acc_clean_base=round(acc_base_clean, 4), acc_clean_fleet=round(acc(fleet, test_clean), 4),
               acc_local_round0=local_only, crops_train=len(Xtr), crops_test=len(Xte))
     job.res["criteria"]["metric_min"] = round(mean_base + 0.05, 4)
     job.finish(mean_fleet)
@@ -716,6 +739,8 @@ def main():
     ap.add_argument("--budget-ms", type=float, default=60)
     ap.add_argument("--vram-gb", type=float, default=6)
     ap.add_argument("--seqs", type=int, default=200)
+    ap.add_argument("--samples", type=int, default=8, help="multitask: draws averaged for the point prediction")
+    ap.add_argument("--fedbn", type=int, default=0, help="fleet: 1 = keep BatchNorm per robot (FedBN)")
     a = ap.parse_args()
     torch.manual_seed(P.SEED)
     np.random.seed(P.SEED)
