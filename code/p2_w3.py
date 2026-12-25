@@ -174,7 +174,7 @@ def m_multitask(a, job, dev):
     tasks, errs = [], []
     o, ac, ep, inf = PT.load_pusht()
     tasks.append((o, ac, ep, inf))
-    for repo in ("lerobot/xarm_lift_medium", "lerobot/aloha_sim_insertion_human"):
+    for repo in ([a.task2] if a.task2 else ["lerobot/xarm_lift_medium", "lerobot/aloha_sim_insertion_human"]):
         try:
             tasks.append(load_lowdim(repo))
             break
@@ -741,6 +741,7 @@ def main():
     ap.add_argument("--seqs", type=int, default=200)
     ap.add_argument("--samples", type=int, default=8, help="multitask: draws averaged for the point prediction")
     ap.add_argument("--fedbn", type=int, default=0, help="fleet: 1 = keep BatchNorm per robot (FedBN)")
+    ap.add_argument("--task2", default="", help="multitask: second LeRobot dataset (default: xarm_lift_medium, else aloha)")
     a = ap.parse_args()
     torch.manual_seed(P.SEED)
     np.random.seed(P.SEED)
